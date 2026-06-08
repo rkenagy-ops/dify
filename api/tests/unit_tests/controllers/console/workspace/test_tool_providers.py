@@ -6,7 +6,7 @@ import builtins
 import importlib
 from contextlib import ExitStack, contextmanager
 from inspect import unwrap
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import NAMESPACE_URL, uuid5
 
@@ -763,3 +763,110 @@ def test_resolve_identity_mode_off_is_passthrough_when_not_enterprise(
     monkeypatch.setattr(controller_module.dify_config, "DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY)
 
     assert controller_module._resolve_identity_mode(None, current=identity_mode.OFF) == identity_mode.OFF
+
+
+def _patch_transactional_sessionmaker(controller_module: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    session_factory = MagicMock()
+    session_factory.begin.return_value.__enter__.return_value = MagicMock()
+    monkeypatch.setattr(controller_module, "sessionmaker", MagicMock(return_value=session_factory))
+
+
+def test_mcp_auth_starts_oauth_when_initialize_succeeds_but_no_tokens(
+    app: Flask, controller_module: ModuleType, monkeypatch: pytest.MonkeyPatch
+):
+    user = _mock_account()
+    _set_current_account(monkeypatch, controller_module, user, "tenant-mcp")
+    monkeypatch.setattr(controller_module, "db", SimpleNamespace(engine=MagicMock()))
+
+    provider_entity = MagicMock()
+    provider_entity.decrypt_server_url.return_value = "https://example.com/mcp"
+    provider_entity.decrypt_authentication.return_value = {}
+    provider_entity.retrieve_tokens.return_value = None
+    provider_entity.retrieve_client_information.return_value = MagicMock()
+    provider_entity.timeout = 1
+    provider_entity.sse_read_timeout = 1
+
+    db_provider = MagicMock()
+    db_provider.to_entity.return_value = provider_entity
+
+    service_mock = MagicMock()
+    service_mock.get_provider.return_value = db_provider
+    service_mock.execute_auth_actions.return_value = {"authorization_url": "https://auth.example.com"}
+
+    monkeypatch.setattr(controller_module, "MCPToolManageService", MagicMock(return_value=service_mock))
+
+    _patch_transactional_sessionmaker(controller_module, monkeypatch)
+
+    mcp_client = MagicMock()
+    mcp_client.__enter__.return_value = mcp_client
+    mcp_client.__exit__.return_value = None
+    monkeypatch.setattr(controller_module, "MCPClient", MagicMock(return_value=mcp_client))
+
+    auth_result = MagicMock()
+    auth_mock = MagicMock(return_value=auth_result)
+    monkeypatch.setattr(controller_module, "auth", auth_mock)
+
+    with app.test_request_context(
+        "/workspaces/current/tool-provider/mcp/auth", method="POST", json={"provider_id": "p1"}
+    ):
+        resp = controller_module.ToolMCPAuthApi().post()
+
+    assert resp == {"authorization_url": "https://auth.example.com", "result": None}
+    auth_mock.assert_called_once_with(provider_entity)
+    service_mock.execute_auth_actions.assert_called_once_with(auth_result)
+    service_mock.update_provider_credentials.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("has_tokens", "has_client_information"),
+    [
+        (True, True),
+        (False, False),
+    ],
+)
+def test_mcp_auth_marks_authed_when_oauth_is_not_pending(
+    app: Flask,
+    controller_module: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    has_tokens: bool,
+    has_client_information: bool,
+):
+    user = _mock_account()
+    _set_current_account(monkeypatch, controller_module, user, "tenant-mcp")
+    monkeypatch.setattr(controller_module, "db", SimpleNamespace(engine=MagicMock()))
+
+    provider_entity = MagicMock()
+    provider_entity.decrypt_server_url.return_value = "https://example.com/mcp"
+    provider_entity.decrypt_authentication.return_value = {"Authorization": "Bearer token"}
+    provider_entity.retrieve_tokens.return_value = MagicMock() if has_tokens else None
+    provider_entity.retrieve_client_information.return_value = MagicMock() if has_client_information else None
+    provider_entity.credentials = {"client_information": {"client_id": "cid"}}
+    provider_entity.timeout = 1
+    provider_entity.sse_read_timeout = 1
+
+    db_provider = MagicMock()
+    db_provider.to_entity.return_value = provider_entity
+
+    service_mock = MagicMock()
+    service_mock.get_provider.return_value = db_provider
+
+    monkeypatch.setattr(controller_module, "MCPToolManageService", MagicMock(return_value=service_mock))
+
+    _patch_transactional_sessionmaker(controller_module, monkeypatch)
+
+    mcp_client = MagicMock()
+    mcp_client.__enter__.return_value = mcp_client
+    mcp_client.__exit__.return_value = None
+    monkeypatch.setattr(controller_module, "MCPClient", MagicMock(return_value=mcp_client))
+
+    auth_mock = MagicMock()
+    monkeypatch.setattr(controller_module, "auth", auth_mock)
+
+    with app.test_request_context(
+        "/workspaces/current/tool-provider/mcp/auth", method="POST", json={"provider_id": "p1"}
+    ):
+        resp = controller_module.ToolMCPAuthApi().post()
+
+    assert resp == {"authorization_url": None, "result": "success"}
+    auth_mock.assert_not_called()
+    service_mock.update_provider_credentials.assert_called_once()

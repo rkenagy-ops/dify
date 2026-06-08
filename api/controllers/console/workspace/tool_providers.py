@@ -1489,6 +1489,18 @@ class ToolMCPAuthApi(Resource):
                 timeout=provider_entity.timeout,
                 sse_read_timeout=provider_entity.sse_read_timeout,
             ):
+                # Some OAuth-protected servers allow initialize without a token and enforce OAuth only on tool calls.
+                # A configured OAuth client without tokens still needs authorization before the provider is marked
+                # authenticated.
+                if (
+                    provider_entity.retrieve_tokens() is None
+                    and provider_entity.retrieve_client_information() is not None
+                ):
+                    auth_result = auth(provider_entity)
+                    with sessionmaker(db.engine).begin() as session:
+                        service = MCPToolManageService(session=session)
+                        response = service.execute_auth_actions(auth_result)
+                        return dump_response(MCPAuthResponse, response)
                 # Update credentials in new transaction
                 with sessionmaker(db.engine).begin() as session:
                     service = MCPToolManageService(session=session)

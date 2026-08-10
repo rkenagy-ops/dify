@@ -195,7 +195,9 @@ def test_agent_package_rejects_null_file_id_for_available_assets(asset: dict) ->
         AgentPackage.model_validate(package)
 
 
-def test_import_warnings_cover_runtime_setup_removed_from_package(monkeypatch: pytest.MonkeyPatch, unbound_session: Session) -> None:
+def test_import_warnings_cover_runtime_setup_removed_from_package(
+    monkeypatch: pytest.MonkeyPatch, unbound_session: Session
+) -> None:
     soul = AgentSoulConfig.model_validate(
         {
             "tools": {
@@ -339,7 +341,9 @@ def test_graph_without_package_bindings_removes_portable_fields() -> None:
     assert AGENT_NODE_JOB_DSL_KEY in graph["nodes"][0]["data"]
 
 
-def test_import_agent_app_package_creates_config_and_unpublished_draft(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+def test_import_agent_app_package_creates_config_and_unpublished_draft(
+    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+) -> None:
     service = AgentDslService(sqlite_session)
     soul = AgentSoulConfig(config_note="portable")
     warning = DslImportWarning(code="setup", path="agent.soul", message="setup required")
@@ -486,7 +490,9 @@ def test_import_workflow_packages_rejects_invalid_package_binding(
         )
 
 
-def test_clone_inline_binding_copies_soul_and_drive_rows(monkeypatch: pytest.MonkeyPatch, unbound_session: Session) -> None:
+def test_clone_inline_binding_copies_soul_and_drive_rows(
+    monkeypatch: pytest.MonkeyPatch, unbound_session: Session
+) -> None:
     service = AgentDslService(unbound_session)
     target_agent = SimpleNamespace(id="target-agent")
     target_snapshot = SimpleNamespace(id="target-snapshot")
@@ -525,7 +531,9 @@ def test_clone_inline_binding_copies_soul_and_drive_rows(monkeypatch: pytest.Mon
     )
 
 
-def test_extract_package_dependencies_covers_model_tools_and_knowledge(monkeypatch: pytest.MonkeyPatch, unbound_session: Session) -> None:
+def test_extract_package_dependencies_covers_model_tools_and_knowledge(
+    monkeypatch: pytest.MonkeyPatch, unbound_session: Session
+) -> None:
     model_dependency = Mock(side_effect=lambda provider: f"model:{provider}")
     tool_dependency = Mock(side_effect=lambda provider: f"tool:{provider}")
     monkeypatch.setattr(
@@ -608,7 +616,9 @@ def test_create_imported_inline_agent_uses_import_provenance(unbound_session: Se
     )
 
 
-def test_create_workflow_only_agent_sets_backing_app_and_snapshot(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+def test_create_workflow_only_agent_sets_backing_app_and_snapshot(
+    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+) -> None:
     service = AgentDslService(sqlite_session)
     roster_service = Mock()
     roster_service.create_hidden_backing_app_for_workflow_agent.return_value = SimpleNamespace(id="backing-app")

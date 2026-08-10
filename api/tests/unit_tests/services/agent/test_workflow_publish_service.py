@@ -233,7 +233,9 @@ def test_publish_binding_replacement_returns_only_previous_inline_agent(
     assert copied.current_snapshot_id == "draft-inline-snapshot"
 
 
-def test_inline_binding_reuses_existing_node_owned_agent(monkeypatch: pytest.MonkeyPatch, unbound_session: Session) -> None:
+def test_inline_binding_reuses_existing_node_owned_agent(
+    monkeypatch: pytest.MonkeyPatch, unbound_session: Session
+) -> None:
     draft_workflow = _workflow()
     existing_binding = WorkflowAgentNodeBinding(
         tenant_id="tenant-1",
@@ -331,7 +333,7 @@ def test_resolve_roster_binding_rejects_unpublished_agent(sqlite_session: Sessio
         )
 
 
-def test_clone_inline_graph_binding_for_node_clones_source(monkeypatch, sqlite_session: Session) -> None:
+def test_clone_inline_graph_binding_for_node_clones_source(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
     source_agent = _inline_agent()
     source_snapshot = AgentConfigSnapshot(
         id="source-snapshot",
@@ -390,7 +392,9 @@ def test_clone_inline_graph_binding_for_node_rejects_missing_source(
         )
 
 
-def test_restore_clones_inline_binding_owned_by_published_workflow(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+def test_restore_clones_inline_binding_owned_by_published_workflow(
+    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+) -> None:
     source = WorkflowAgentNodeBinding(
         tenant_id="tenant-1",
         app_id="app-1",

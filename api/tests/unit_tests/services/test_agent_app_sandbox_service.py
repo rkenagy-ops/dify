@@ -32,7 +32,6 @@ from models.workflow import WorkflowNodeExecutionModel, WorkflowNodeExecutionTri
 from services import agent_app_sandbox_service as sandbox_module
 from models.workflow import (
     WorkflowNodeExecutionModel,
-    WorkflowNodeExecutionStatus,
     WorkflowNodeExecutionTriggeredFrom,
 )
 from services.agent.workspace_service import AgentWorkspaceService

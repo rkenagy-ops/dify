@@ -15,7 +15,7 @@ from enums import DeploymentEdition
 from extensions.storage.storage_type import StorageType
 from models import Tenant, TenantStatus
 from models.account import TenantCustomConfigDict
-from models.model import App, AppMode, AppModelConfig, CustomizeTokenStrategy, EndUser, Site
+from models.model import App, AppMode, AppModelConfig, CustomizeTokenStrategy, EndUser, IconType, Site
 from services.entities.feature_entities import FeatureModel
 
 
@@ -113,7 +113,7 @@ class TestAppSiteApi:
         tenant = _create_tenant(db_session_with_containers)
         app_model = _create_app(db_session_with_containers, tenant.id)
         site = _create_site(db_session_with_containers, app_model.id)
-        site.icon_type = "image"
+        site.icon_type = IconType.IMAGE
         site.icon = "11111111-1111-4111-8111-111111111111"
         db_session_with_containers.commit()
         end_user = _end_user(tenant.id, app_model.id)

@@ -33,6 +33,7 @@ from services import agent_app_sandbox_service as sandbox_module
 from services.agent.workspace_service import AgentWorkspaceService
 from services.agent_app_sandbox_service import (
     AgentAppSandboxService,
+    AgentSandboxDownload,
     AgentSandboxInspectorError,
     WorkflowAgentSandboxService,
 )
@@ -115,6 +116,79 @@ def _use_session(monkeypatch: pytest.MonkeyPatch, session: Session) -> None:
     monkeypatch.setattr(
         "services.agent_app_sandbox_service.session_factory.create_session",
         lambda: nullcontext(session),
+    )
+
+
+def _add_app(session: Session, *, app_id: str, tenant_id: str) -> None:
+    session.add(
+        App(
+            id=app_id,
+            tenant_id=tenant_id,
+            name=f"App {app_id}",
+            description="",
+            mode=AppMode.AGENT,
+            icon_type=IconType.EMOJI,
+            icon="robot",
+            icon_background="#FFFFFF",
+            enable_site=False,
+            enable_api=False,
+            max_active_requests=0,
+        )
+    )
+
+
+def _add_binding(
+    session: Session,
+    *,
+    binding_id: str,
+    workspace_id: str,
+    tenant_id: str = "tenant-1",
+    app_id: str = "app-1",
+    agent_id: str = "agent-1",
+    owner_type: AgentWorkspaceOwnerType,
+    owner_id: str,
+    owner_scope_key: str = "root",
+    status: AgentWorkingResourceStatus = AgentWorkingResourceStatus.ACTIVE,
+) -> AgentWorkspaceBinding:
+    active_guard = 1 if status is AgentWorkingResourceStatus.ACTIVE else None
+    workspace = AgentWorkspace(
+        id=workspace_id,
+        tenant_id=tenant_id,
+        app_id=app_id,
+        owner_type=owner_type,
+        owner_id=owner_id,
+        owner_scope_key=owner_scope_key,
+        backend_workspace_ref=f"{workspace_id}-ref",
+        status=status,
+        active_guard=active_guard,
+    )
+    binding = AgentWorkspaceBinding(
+        id=binding_id,
+        tenant_id=tenant_id,
+        app_id=app_id,
+        workspace_id=workspace_id,
+        agent_id=agent_id,
+        base_home_snapshot_id=None,
+        agent_config_version_id=f"{binding_id}-config",
+        agent_config_version_kind=AgentConfigVersionKind.SNAPSHOT,
+        backend_binding_ref=f"{binding_id}-ref",
+        status=status,
+    )
+    session.add_all([workspace, binding])
+    return binding
+
+
+def _download_client() -> MagicMock:
+    client = MagicMock()
+    client.download_binding_file_sync.return_value = BindingFileDownloadResponse(reference="dify-file-ref:canonical")
+    return client
+
+
+def _stub_download_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        sandbox_module,
+        "_download_response",
+        lambda **_kwargs: AgentSandboxDownload(url="https://files.example/report.txt"),
     )
 
 
@@ -725,7 +799,18 @@ def test_workflow_file_access_uses_node_execution_pointer(
     )
     sqlite_session.add(execution)
     sqlite_session.commit()
-    binding = SimpleNamespace(backend_binding_ref="binding-workflow-ref")
+    binding = AgentWorkspaceBinding(
+        id="binding-workflow",
+        tenant_id="tenant-1",
+        app_id="app-1",
+        workspace_id="workspace-workflow",
+        agent_id="agent-1",
+        base_home_snapshot_id=None,
+        backend_binding_ref="binding-workflow-ref",
+        agent_config_version_id="config-1",
+        agent_config_version_kind=AgentConfigVersionKind.SNAPSHOT,
+        status=AgentWorkingResourceStatus.ACTIVE,
+    )
     get_binding = MagicMock(return_value=binding)
     monkeypatch.setattr(AgentWorkspaceService, "get_active_binding", get_binding)
     client = MagicMock()
@@ -745,7 +830,7 @@ def test_workflow_file_access_uses_node_execution_pointer(
     assert result is response
     assert get_binding.call_args.kwargs["binding_id"] == "binding-workflow"
     client.read_binding_file_sync.assert_called_once_with("binding-workflow-ref", "report.txt")
-    session.rollback.assert_called_once_with()
+    assert not sqlite_session.in_transaction()
 
 
 def test_workflow_download_uses_authenticated_account_and_trusted_file_request(

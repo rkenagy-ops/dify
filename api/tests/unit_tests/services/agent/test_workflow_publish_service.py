@@ -333,7 +333,9 @@ def test_resolve_roster_binding_rejects_unpublished_agent(sqlite_session: Sessio
         )
 
 
-def test_clone_inline_graph_binding_for_node_clones_source(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
+def test_clone_inline_graph_binding_for_node_clones_source(
+    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+) -> None:
     source_agent = _inline_agent()
     source_snapshot = AgentConfigSnapshot(
         id="source-snapshot",

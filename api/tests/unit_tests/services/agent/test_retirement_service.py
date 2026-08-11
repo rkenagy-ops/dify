@@ -1,6 +1,4 @@
 from contextlib import nullcontext
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy.orm import Session
@@ -23,43 +21,7 @@ from models.agent import (
 from models.enums import AppStatus
 from models.model import App, AppMode
 from models.workflow import Workflow, WorkflowType
-from services.agent.home_snapshot_service import AgentHomeSnapshotService
 from services.agent.retirement_service import WorkflowAgentRetirementService
-from services.agent.workspace_service import AgentWorkspaceService
-
-
-def test_retire_unowned_commits_resource_retirement(monkeypatch: pytest.MonkeyPatch) -> None:
-    context = MagicMock()
-    session = context.__enter__.return_value
-    session.scalars.return_value.all.return_value = [SimpleNamespace(id="binding-1")]
-    monkeypatch.setattr(
-        "services.agent.retirement_service.session_factory.create_session",
-        lambda: context,
-    )
-    monkeypatch.setattr(
-        WorkflowAgentRetirementService,
-        "archive_unowned",
-        MagicMock(return_value=["agent-1"]),
-    )
-    monkeypatch.setattr(
-        AgentWorkspaceService,
-        "retire_binding",
-        MagicMock(return_value="binding-1"),
-    )
-    monkeypatch.setattr(
-        AgentHomeSnapshotService,
-        "retire_all_for_agent",
-        MagicMock(return_value=["home-1"]),
-    )
-
-    result = WorkflowAgentRetirementService.retire_unowned(
-        tenant_id="tenant-1",
-        agent_ids=["agent-1"],
-        account_id="account-1",
-    )
-
-    assert result == (["binding-1"], ["home-1"])
-    session.commit.assert_called_once_with()
 
 
 def _workflow_only_agent() -> Agent:

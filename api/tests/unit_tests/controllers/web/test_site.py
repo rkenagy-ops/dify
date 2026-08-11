@@ -1,45 +1,72 @@
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy.orm import Session, scoped_session, sessionmaker
+
 from configs import dify_config
 from controllers.web import site as site_module
 from enums import DeploymentEdition
 from extensions.storage.storage_type import StorageType
-from models.model import AppMode, IconType, Site
+from models.account import Tenant
+from models.enums import EndUserType
+from models.model import App, AppMode, CustomizeTokenStrategy, EndUser, IconType, Site
 from services.entities.feature_entities import FeatureModel
 
 
-def test_app_site_api_returns_legacy_agent_compatible_mode() -> None:
-    app_model = MagicMock()
-    app_model.id = "app-id"
-    app_model.tenant_id = "tenant-id"
-    app_model.tenant = MagicMock(id="tenant-id", status="normal")
-    app_model.mode_compatible_with_agent_with_session.return_value = AppMode.AGENT_CHAT
-    end_user = MagicMock(id="end-user-id")
-    site = Site()
+def test_app_site_api_returns_legacy_agent_compatible_mode(
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
+) -> None:
+    tenant = Tenant(name="Web Tenant")
+    tenant.id = "tenant-id"
+    app_model = App(
+        id="app-id",
+        tenant_id=tenant.id,
+        name="Agent Chat App",
+        mode=AppMode.AGENT_CHAT,
+        enable_site=True,
+        enable_api=False,
+    )
+    end_user = EndUser(
+        id="end-user-id",
+        tenant_id=tenant.id,
+        app_id=app_model.id,
+        type=EndUserType.BROWSER,
+        name="Web User",
+        session_id="browser-session",
+    )
+    site = Site(
+        app_id=app_model.id,
+        title="Agent Chat Site",
+        default_language="en-US",
+        customize_token_strategy=CustomizeTokenStrategy.UUID,
+        code="agent-chat-site",
+    )
+    sqlite_session.add_all([tenant, app_model, end_user, site])
+    sqlite_session.commit()
+    session_proxy = scoped_session(sqlite_session_factory)
     response = MagicMock()
     response.model_dump.return_value = {"mode": AppMode.AGENT_CHAT}
 
     with (
-        patch.object(site_module, "db") as mock_db,
+        patch.object(site_module.db, "session", session_proxy),
         patch.object(site_module.FeatureService, "get_features", return_value=FeatureModel(can_replace_logo=False)),
         patch.object(site_module, "_build_site_icon_url", return_value=None),
         patch.object(site_module.WebAppSiteResponse, "from_app_site", return_value=response) as mock_from_app_site,
     ):
-        mock_db.session.scalar.return_value = site
         result = site_module.AppSiteApi().get(app_model, end_user)
 
+    session_proxy.remove()
     assert result["mode"] == AppMode.AGENT_CHAT
-    app_model.mode_compatible_with_agent_with_session.assert_called_once_with(session=mock_db.session())
-    mock_from_app_site.assert_called_once_with(
-        tenant=app_model.tenant,
-        app_model=app_model,
-        mode=AppMode.AGENT_CHAT,
-        site=site,
-        end_user_id=end_user.id,
-        features=FeatureModel(can_replace_logo=False),
-        can_replace_logo=False,
-        icon_url=None,
-    )
+    mock_from_app_site.assert_called_once()
+    call_kwargs = mock_from_app_site.call_args.kwargs
+    assert call_kwargs["tenant"].id == tenant.id
+    assert call_kwargs["app_model"] is app_model
+    assert call_kwargs["mode"] == AppMode.AGENT_CHAT
+    assert call_kwargs["site"].id == site.id
+    assert call_kwargs["end_user_id"] == end_user.id
+    assert call_kwargs["features"] == FeatureModel(can_replace_logo=False)
+    assert call_kwargs["can_replace_logo"] is False
+    assert call_kwargs["icon_url"] is None
 
 
 def test_build_site_icon_url_uses_s3_presigned_url() -> None:

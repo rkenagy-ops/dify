@@ -38,7 +38,7 @@ from controllers.console.wraps import (
 from enums import DeploymentEdition
 from libs.login import AccountWithTenant
 from machinery.context import RequestContext
-from models import Account
+from models import Account, DifySetup
 from models.account import AccountStatus, TenantAccountRole
 from models.dataset import RateLimitLog
 from services.entities.feature_entities import LicenseStatus
@@ -62,11 +62,11 @@ class MockUser(UserMixin):
         return self.id
 
 
-def make_account(account_id: str = "account-1") -> Account:
+def make_account(account_id: str = "account-1", *, status: AccountStatus = AccountStatus.ACTIVE) -> Account:
     account = Account(
         name="Test Account",
         email=f"{account_id}@example.com",
-        status=AccountStatus.ACTIVE,
+        status=status,
     )
     account.id = account_id
     account.role = TenantAccountRole.OWNER
@@ -94,15 +94,14 @@ class TestAccountInitialization:
     def test_should_allow_initialized_account(self):
         """Test that initialized accounts can access protected views"""
         # Arrange
-        mock_user = MagicMock()
-        mock_user.status = AccountStatus.ACTIVE
+        account = make_account()
 
         @account_initialization_required
         def protected_view():
             return "success"
 
         # Act
-        with patch("controllers.console.wraps.current_account_with_tenant", return_value=(mock_user, "tenant123")):
+        with patch("controllers.console.wraps.current_account_with_tenant", return_value=(account, "tenant123")):
             result = protected_view()
 
         # Assert
@@ -111,15 +110,14 @@ class TestAccountInitialization:
     def test_should_reject_uninitialized_account(self):
         """Test that uninitialized accounts raise AccountNotInitializedError"""
         # Arrange
-        mock_user = MagicMock()
-        mock_user.status = AccountStatus.UNINITIALIZED
+        account = make_account(status=AccountStatus.UNINITIALIZED)
 
         @account_initialization_required
         def protected_view():
             return "success"
 
         # Act & Assert
-        with patch("controllers.console.wraps.current_account_with_tenant", return_value=(mock_user, "tenant123")):
+        with patch("controllers.console.wraps.current_account_with_tenant", return_value=(account, "tenant123")):
             with pytest.raises(AccountNotInitializedError):
                 protected_view()
 
@@ -198,7 +196,10 @@ class TestCurrentContextInjection:
             def get(self, current_tenant_id: str):
                 return current_tenant_id
 
-        with patch("controllers.console.wraps.current_account_with_tenant", return_value=(MagicMock(), "tenant-123")):
+        with patch(
+            "controllers.console.wraps.current_account_with_tenant",
+            return_value=(make_account(), "tenant-123"),
+        ):
             assert Handler().get() == "tenant-123"
 
     def test_with_current_user_injects_account(self):
@@ -863,61 +864,72 @@ class TestCloudUtmRecord:
 class TestSystemSetup:
     """Test system setup decorator"""
 
-    @patch("controllers.console.wraps.db")
-    def test_should_allow_when_setup_complete(self, mock_db: MagicMock):
+    @staticmethod
+    def _complete_setup(session: Session) -> DifySetup:
+        setup = DifySetup(version="1.0")
+        session.add(setup)
+        session.commit()
+        return setup
+
+    def test_should_allow_when_setup_complete(self, sqlite_session: Session):
         """Test that requests are allowed when setup is complete"""
-        # Arrange
+        self._complete_setup(sqlite_session)
 
         @setup_required
         def admin_view():
             return "admin_success"
 
         # Act
-        with patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY):
+        with (
+            patch("controllers.console.wraps.db.session", sqlite_session),
+            patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY),
+        ):
             result = admin_view()
 
         # Assert
         assert result == "admin_success"
 
-    @patch("controllers.console.wraps.db")
-    def test_should_cache_completed_setup(self, mock_db):
+    def test_should_cache_completed_setup(self, sqlite_session: Session):
         """Test that completed setup skips repeated DB reads in this process"""
-        mock_db.session.scalar.return_value = MagicMock()
+        setup = self._complete_setup(sqlite_session)
 
         @setup_required
         def admin_view():
             return "admin_success"
 
-        with patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY):
+        with (
+            patch("controllers.console.wraps.db.session", sqlite_session),
+            patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY),
+        ):
             assert admin_view() == "admin_success"
+            sqlite_session.delete(setup)
+            sqlite_session.commit()
             assert admin_view() == "admin_success"
 
-        assert mock_db.session.scalar.call_count == 1
+        assert sqlite_session.get(DifySetup, "1.0") is None
 
-    @patch("controllers.console.wraps.db")
     @patch("controllers.console.wraps.os.environ.get")
-    def test_should_not_cache_missing_setup(self, mock_environ_get, mock_db):
+    def test_should_not_cache_missing_setup(self, mock_environ_get, sqlite_session: Session):
         """Test that first-time bootstrap completion can be observed later in the same process"""
-        mock_db.session.scalar.side_effect = [None, MagicMock()]
         mock_environ_get.return_value = None
 
         @setup_required
         def admin_view():
             return "admin_success"
 
-        with patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY):
+        with (
+            patch("controllers.console.wraps.db.session", sqlite_session),
+            patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY),
+        ):
             with pytest.raises(NotSetupError):
                 admin_view()
+            self._complete_setup(sqlite_session)
             assert admin_view() == "admin_success"
 
-        assert mock_db.session.scalar.call_count == 2
-
-    @patch("controllers.console.wraps.db")
     @patch("controllers.console.wraps.os.environ.get")
-    def test_should_raise_not_init_validate_error_with_init_password(self, mock_environ_get, mock_db: MagicMock):
+    def test_should_raise_not_init_validate_error_with_init_password(self, mock_environ_get, sqlite_session: Session):
         """Test NotInitValidateError when INIT_PASSWORD is set but setup not complete"""
         # Arrange
-        mock_db.session.scalar.return_value = None  # No setup
         mock_environ_get.return_value = "some_password"
 
         @setup_required
@@ -925,16 +937,17 @@ class TestSystemSetup:
             return "admin_success"
 
         # Act & Assert
-        with patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY):
+        with (
+            patch("controllers.console.wraps.db.session", sqlite_session),
+            patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY),
+        ):
             with pytest.raises(NotInitValidateError):
                 admin_view()
 
-    @patch("controllers.console.wraps.db")
     @patch("controllers.console.wraps.os.environ.get")
-    def test_should_raise_not_setup_error_without_init_password(self, mock_environ_get, mock_db: MagicMock):
+    def test_should_raise_not_setup_error_without_init_password(self, mock_environ_get, sqlite_session: Session):
         """Test NotSetupError when no INIT_PASSWORD and setup not complete"""
         # Arrange
-        mock_db.session.scalar.return_value = None  # No setup
         mock_environ_get.return_value = None  # No INIT_PASSWORD
 
         @setup_required
@@ -942,7 +955,10 @@ class TestSystemSetup:
             return "admin_success"
 
         # Act & Assert
-        with patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY):
+        with (
+            patch("controllers.console.wraps.db.session", sqlite_session),
+            patch("controllers.console.wraps.dify_config.DEPLOYMENT_EDITION", DeploymentEdition.COMMUNITY),
+        ):
             with pytest.raises(NotSetupError):
                 admin_view()
 

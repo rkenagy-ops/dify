@@ -10,21 +10,6 @@ from flask import Flask
 
 from controllers.console.app import workflow as workflow_module
 from controllers.console.app.workflow import ConvertToWorkflowApi
-from models.account import Account
-from models.model import App, AppMode
-
-
-def _app(app_id: str) -> App:
-    return App(
-        id=app_id,
-        tenant_id="tenant-1",
-        name="Workflow app",
-        description="",
-        mode=AppMode.WORKFLOW,
-        enable_site=True,
-        enable_api=True,
-        max_active_requests=0,
-    )
 
 
 class TestConvertToWorkflowApi:
@@ -40,7 +25,7 @@ class TestConvertToWorkflowApi:
         monkeypatch.setattr(
             workflow_module,
             "WorkflowService",
-            lambda: SimpleNamespace(convert_to_workflow=lambda **_kwargs: _app("new-app-1")),
+            lambda: SimpleNamespace(convert_to_workflow=lambda **_kwargs: SimpleNamespace(id="new-app-1")),
         )
         monkeypatch.setattr(
             workflow_module,
@@ -53,13 +38,11 @@ class TestConvertToWorkflowApi:
             method="POST",
             json={},
         ):
-            current_user = Account(name="User", email="user@example.com")
-            current_user.id = "u1"
             response = method(
                 api,
                 current_tenant_id="tenant-1",
-                current_user=current_user,
-                app_model=_app("app-1"),
+                current_user=SimpleNamespace(id="u1"),
+                app_model=SimpleNamespace(id="app-1"),
             )
 
         assert response["new_app_id"] == "new-app-1"

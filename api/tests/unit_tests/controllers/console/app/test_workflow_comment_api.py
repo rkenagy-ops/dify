@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
@@ -15,9 +16,7 @@ from controllers.console.app import workflow_comment as workflow_comment_module
 from controllers.console.app import wraps as app_wraps
 from enums import DeploymentEdition
 from libs import login as login_lib
-from models.account import Account, AccountStatus, Tenant, TenantAccountRole
-from models.comment import WorkflowComment, WorkflowCommentMention, WorkflowCommentReply
-from models.model import App, AppMode
+from models.account import Account, AccountStatus, TenantAccountRole
 
 JAN_1_2024_NOON = datetime(2024, 1, 1, 12, 0, 0)
 JAN_1_2024_NOON_TS = int(JAN_1_2024_NOON.timestamp())
@@ -29,40 +28,21 @@ JAN_1_2024_1203 = datetime(2024, 1, 1, 12, 3, 0)
 JAN_1_2024_1203_TS = int(JAN_1_2024_1203.timestamp())
 
 
-def _make_account(
-    role: TenantAccountRole = TenantAccountRole.NORMAL,
-    *,
-    account_id: str = "account-123",
-    name: str = "tester",
-    email: str = "tester@example.com",
-    avatar: str | None = None,
-) -> Account:
-    account = Account(name=name, email=email)
+def _make_account(role: TenantAccountRole) -> Account:
+    account = Account(name="tester", email="tester@example.com")
     account.status = AccountStatus.ACTIVE
     account.role = role
-    account.id = account_id  # type: ignore[assignment]
-    account.avatar = avatar
-    tenant = Tenant(name="Test tenant")
-    tenant.id = "tenant-123"
-    account._current_tenant = tenant  # type: ignore[attr-defined]
+    account.id = "account-123"  # type: ignore[assignment]
+    account._current_tenant = SimpleNamespace(id="tenant-123")  # type: ignore[attr-defined]
     account._get_current_object = lambda: account  # type: ignore[attr-defined]
     return account
 
 
-def _make_app() -> App:
-    return App(
-        id="app-123",
-        tenant_id="tenant-123",
-        name="Workflow app",
-        description="",
-        mode=AppMode.WORKFLOW,
-        enable_site=True,
-        enable_api=True,
-        max_active_requests=0,
-    )
+def _make_app() -> SimpleNamespace:
+    return SimpleNamespace(id="app-123", tenant_id="tenant-123", status="normal", mode="workflow")
 
 
-def _patch_console_guards(monkeypatch: pytest.MonkeyPatch, account: Account, app_model: App) -> None:
+def _patch_console_guards(monkeypatch: pytest.MonkeyPatch, account: Account, app_model: SimpleNamespace) -> None:
     monkeypatch.setattr(login_lib.dify_config, "LOGIN_DISABLED", True)
     monkeypatch.setattr(login_lib, "current_user", account)
     monkeypatch.setattr(login_lib, "current_account_with_tenant", lambda: (account, account.current_tenant_id))
@@ -71,26 +51,6 @@ def _patch_console_guards(monkeypatch: pytest.MonkeyPatch, account: Account, app
     monkeypatch.setattr(console_wraps.dify_config, "DEPLOYMENT_EDITION", DeploymentEdition.CLOUD)
     monkeypatch.setattr(app_wraps, "current_account_with_tenant", lambda: (account, account.current_tenant_id))
     monkeypatch.setattr(app_wraps, "_load_app_model_from_scoped_session", lambda _app_id: app_model)
-
-
-def _comment(*, author: Account, resolved: bool = False) -> WorkflowComment:
-    comment = WorkflowComment(
-        tenant_id="tenant-123",
-        app_id="app-123",
-        position_x=1.5,
-        position_y=2.5,
-        content="hello",
-        created_by=author.id,
-        resolved=resolved,
-        resolved_at=JAN_1_2024_1202 if resolved else None,
-        resolved_by=author.id if resolved else None,
-    )
-    comment.id = "comment-1"
-    comment.created_at = JAN_1_2024_NOON
-    comment.updated_at = JAN_1_2024_1201
-    comment.cache_created_by_account(author)
-    comment.cache_resolved_by_account(author if resolved else None)
-    return comment
 
 
 def _patch_write_services(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -286,15 +246,29 @@ def test_list_comments_serializes_response_model(app: Flask, monkeypatch: pytest
     app_model = _make_app()
     _patch_console_guards(monkeypatch, account, app_model)
 
-    comment_author = _make_account(
-        account_id="account-123",
+    comment_author = SimpleNamespace(
+        id="account-123",
         name="tester",
         email="tester@example.com",
         avatar="https://example.com/avatar.png",
     )
-    comment = _comment(author=comment_author)
-    comment.created_at = datetime.fromtimestamp(1_700_000_000)
-    comment.updated_at = datetime.fromtimestamp(1_700_000_001)
+    comment = SimpleNamespace(
+        id="comment-1",
+        position_x=1.5,
+        position_y=2.5,
+        content="hello",
+        created_by="account-123",
+        created_by_account=comment_author,
+        created_at=1_700_000_000,
+        updated_at=1_700_000_001,
+        resolved=False,
+        resolved_at=None,
+        resolved_by=None,
+        resolved_by_account=None,
+        reply_count=0,
+        mention_count=0,
+        participants=[comment_author],
+    )
     get_comments_mock = MagicMock(return_value=[comment])
     monkeypatch.setattr(workflow_comment_module.WorkflowCommentService, "get_comments", get_comments_mock)
 
@@ -343,36 +317,48 @@ def test_get_comment_serializes_detail_response_model(app: Flask, monkeypatch: p
     app_model = _make_app()
     _patch_console_guards(monkeypatch, account, app_model)
 
-    comment_author = _make_account(
-        account_id="account-123",
+    comment_author = SimpleNamespace(
+        id="account-123",
         name="tester",
         email="tester@example.com",
         avatar="https://example.com/avatar.png",
     )
-    mentioned_user = _make_account(
-        account_id="account-456",
+    mentioned_user = SimpleNamespace(
+        id="account-456",
         name="mentioned",
         email="mentioned@example.com",
+        avatar=None,
     )
-    comment = _comment(author=comment_author, resolved=True)
-    reply = WorkflowCommentReply(
-        comment_id=comment.id,
-        content="reply",
-        created_by=mentioned_user.id,
+    comment = SimpleNamespace(
+        id="comment-1",
+        position_x=1.5,
+        position_y=2.5,
+        content="hello",
+        created_by="account-123",
+        created_by_account=comment_author,
+        created_at=JAN_1_2024_NOON,
+        updated_at=JAN_1_2024_1201,
+        resolved=True,
+        resolved_at=JAN_1_2024_1202,
+        resolved_by="account-123",
+        resolved_by_account=comment_author,
+        replies=[
+            SimpleNamespace(
+                id="reply-1",
+                content="reply",
+                created_by="account-456",
+                created_by_account=mentioned_user,
+                created_at=JAN_1_2024_1203,
+            )
+        ],
+        mentions=[
+            SimpleNamespace(
+                mentioned_user_id="account-456",
+                mentioned_user_account=mentioned_user,
+                reply_id="reply-1",
+            )
+        ],
     )
-    reply.id = "reply-1"
-    reply.created_at = JAN_1_2024_1203
-    reply.updated_at = JAN_1_2024_1203
-    reply.cache_created_by_account(mentioned_user)
-    mention = WorkflowCommentMention(
-        comment_id=comment.id,
-        mentioned_user_id=mentioned_user.id,
-        reply_id=reply.id,
-    )
-    mention.id = "mention-1"
-    mention.cache_mentioned_user_account(mentioned_user)
-    comment.replies.append(reply)
-    comment.mentions.append(mention)
     get_comment_mock = MagicMock(return_value=comment)
     monkeypatch.setattr(workflow_comment_module.WorkflowCommentService, "get_comment", get_comment_mock)
 

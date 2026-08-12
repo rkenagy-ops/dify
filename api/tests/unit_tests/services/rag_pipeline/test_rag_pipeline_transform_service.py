@@ -1,7 +1,6 @@
 import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from pytest_mock import MockerFixture
@@ -9,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from extensions.storage.storage_type import StorageType
+from models import Account, Tenant
 from models.dataset import Dataset, Document, DocumentPipelineExecutionLog, Pipeline
 from models.enums import CreatorUserRole, DataSourceType, DocumentCreatedFrom
 from models.model import UploadFile
@@ -44,6 +44,27 @@ def _document(**overrides: object) -> Document:
     }
     values.update(overrides)
     return Document(**values)
+
+
+def _account(*, account_id: str = "user-1", tenant_id: str = "tenant-1") -> Account:
+    account = Account(name="Pipeline user", email=f"{account_id}@example.com")
+    account.id = account_id
+    tenant = Tenant(name="Pipeline tenant")
+    tenant.id = tenant_id
+    account._current_tenant = tenant
+    return account
+
+
+def _pipeline(*, pipeline_id: str = "p-new", tenant_id: str = "t1") -> Pipeline:
+    pipeline = Pipeline(
+        tenant_id=tenant_id,
+        name="Pipeline",
+        description="",
+        created_by="user-1",
+        updated_by="user-1",
+    )
+    pipeline.id = pipeline_id
+    return pipeline
 
 
 @pytest.mark.parametrize(
@@ -134,7 +155,7 @@ def test_transform_to_empty_pipeline_updates_dataset_and_commits(
     service = RagPipelineTransformService()
     mocker.patch(
         "services.rag_pipeline.rag_pipeline_transform_service.current_user",
-        SimpleNamespace(id="user-1"),
+        _account(),
     )
 
     dataset = _dataset()
@@ -223,14 +244,11 @@ def test_transform_dataset_calls_empty_pipeline_when_no_doc_form(
 
 def test_deal_knowledge_index_high_quality_sets_embedding(mocker: MockerFixture) -> None:
     service = RagPipelineTransformService()
-    dataset = cast(
-        Dataset,
-        SimpleNamespace(
-            embedding_model="text-embedding-ada-002",
-            embedding_model_provider="openai",
-            retrieval_model=None,
-            summary_index_setting=None,
-        ),
+    dataset = _dataset(
+        embedding_model="text-embedding-ada-002",
+        embedding_model_provider="openai",
+        retrieval_model=None,
+        summary_index_setting=None,
     )
     node = {
         "data": {
@@ -355,10 +373,10 @@ def test_transform_dataset_full_flow(mocker: MockerFixture, sqlite_session: Sess
     mocker.patch.object(service, "_deal_document_data")
 
     # Mock current_user to have the same tenant_id as dataset
-    mock_current_user = SimpleNamespace(current_tenant_id="t1")
+    mock_current_user = _account(tenant_id="t1")
     mocker.patch("services.rag_pipeline.rag_pipeline_transform_service.current_user", mock_current_user)
 
-    pipeline = SimpleNamespace(id="p-new")
+    pipeline = _pipeline()
     mocker.patch.object(service, "_create_pipeline", return_value=pipeline)
 
     result = service.transform_dataset("d1", sqlite_session)
@@ -390,7 +408,7 @@ def test_transform_dataset_raises_for_unsupported_doc_form_after_pipeline_create
     sqlite_session.commit()
     mocker.patch.object(service, "_get_transform_yaml", return_value={"workflow": {"graph": {"nodes": []}}})
     mocker.patch.object(service, "_deal_dependencies")
-    mocker.patch.object(service, "_create_pipeline", return_value=SimpleNamespace(id="p-new"))
+    mocker.patch.object(service, "_create_pipeline", return_value=_pipeline())
 
     with pytest.raises(ValueError, match="Unsupported doc form"):
         service.transform_dataset("d1", sqlite_session)

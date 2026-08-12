@@ -8,7 +8,6 @@ resolution, query handling, and error mapping, not auth.
 from __future__ import annotations
 
 from inspect import unwrap
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from flask import Flask
@@ -27,6 +26,7 @@ from controllers.console.app.agent_drive_inspector import (
     AgentDriveSkillListApi,
     AgentDriveSkillListByAgentApi,
 )
+from models.model import App, AppMode
 from services.agent_drive_service import AgentDriveError
 
 _MOD = "controllers.console.app.agent_drive_inspector"
@@ -37,16 +37,27 @@ def _raw(method):
     return unwrap(method)
 
 
-_APP = SimpleNamespace(
-    id="app-1",
-    tenant_id="tenant-1",
-    bound_agent_id_with_session=lambda *, session: "agent-1",
-)
+def _app(*, app_id: str = "app-1") -> App:
+    return App(
+        id=app_id,
+        tenant_id="tenant-1",
+        name="Agent app",
+        description="",
+        mode=AppMode.AGENT,
+        enable_site=True,
+        enable_api=True,
+        max_active_requests=0,
+    )
+
+
+_APP = _app()
+_APP.bound_agent_id_with_session = lambda *, session: "agent-1"  # type: ignore[method-assign]
 
 
 def test_resolve_bound_agent_uses_injected_session(unbound_session: Session):
     resolver = MagicMock(return_value="agent-1")
-    app_model = SimpleNamespace(bound_agent_id_with_session=resolver)
+    app_model = _app()
+    app_model.bound_agent_id_with_session = resolver  # type: ignore[method-assign]
     result = inspector._resolve_agent_id(unbound_session, app_model, None)
 
     assert result == "agent-1"
@@ -225,7 +236,8 @@ def test_skill_inspect_resolves_workflow_node_binding_agent(unbound_session: Ses
 def test_list_400_when_no_agent_bound(unbound_session: Session):
     raw = _raw(AgentDriveListApi.get)
     resolver = MagicMock(return_value=None)
-    app_without_agent = SimpleNamespace(bound_agent_id_with_session=resolver)
+    app_without_agent = _app(app_id="app-without-agent")
+    app_without_agent.bound_agent_id_with_session = resolver  # type: ignore[method-assign]
     with app.test_request_context("/"):
         body, status = raw(AgentDriveListApi(), unbound_session, app_without_agent)
     assert status == 400

@@ -165,7 +165,8 @@ class TestActivateApi:
         assert isinstance(data, dict)
         data["requires_setup"] = False
         sqlite_session.commit()
-        current_account = Mock(id="current-account-id")
+        current_account = Account(name="Current user", email="current@example.com")
+        current_account.id = "current-account-id"
 
         with (
             patch.object(

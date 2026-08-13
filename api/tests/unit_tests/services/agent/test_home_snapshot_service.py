@@ -163,28 +163,23 @@ def test_build_apply_fails_fast_without_source_binding(unbound_session: Session)
         )
 
 
-def test_home_snapshot_collection_database_failure_is_best_effort(
-    monkeypatch: pytest.MonkeyPatch, sqlite_engine: Engine
-) -> None:
-    log_exception = MagicMock()
-    monkeypatch.setattr("services.agent.home_snapshot_service.logger.exception", log_exception)
+def test_home_snapshot_collection_database_failure_propagates(sqlite_engine: Engine) -> None:
+    error = RuntimeError("database unavailable")
 
     def fail_query(*_args: object) -> None:
-        raise RuntimeError("database unavailable")
+        raise error
 
     event.listen(sqlite_engine, "before_cursor_execute", fail_query)
     try:
-        AgentHomeSnapshotService.collect_retired_home_snapshot(
-            tenant_id="tenant-1",
-            home_snapshot_id="home-1",
-        )
+        with pytest.raises(RuntimeError) as exc_info:
+            AgentHomeSnapshotService.collect_retired_home_snapshot(
+                tenant_id="tenant-1",
+                home_snapshot_id="home-1",
+            )
     finally:
         event.remove(sqlite_engine, "before_cursor_execute", fail_query)
 
-    log_exception.assert_called_once_with(
-        "Failed to collect retired Agent Home Snapshot",
-        extra={"tenant_id": "tenant-1", "home_snapshot_id": "home-1"},
-    )
+    assert exc_info.value is error
 
 
 @pytest.mark.parametrize(
@@ -192,7 +187,7 @@ def test_home_snapshot_collection_database_failure_is_best_effort(
     [(AgentHomeSnapshot, AgentConfigDraft, AgentConfigSnapshot)],
     indirect=True,
 )
-def test_home_snapshot_collection_final_delete_failure_is_best_effort(
+def test_home_snapshot_collection_backend_failure_propagates_and_preserves_retired_snapshot(
     monkeypatch: pytest.MonkeyPatch,
     sqlite_session: Session,
     sqlite_session_factory: sessionmaker[Session],
@@ -206,21 +201,60 @@ def test_home_snapshot_collection_final_delete_failure_is_best_effort(
     )
     sqlite_session.add(snapshot)
     sqlite_session.commit()
+    error = RuntimeError("Agent backend unavailable")
+    delete = MagicMock(side_effect=error)
+    monkeypatch.setattr(AgentHomeSnapshotService, "delete", delete)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        AgentHomeSnapshotService.collect_retired_home_snapshot(
+            tenant_id="tenant-1",
+            home_snapshot_id=snapshot.id,
+        )
+
+    assert exc_info.value is error
+    with sqlite_session_factory() as observer:
+        stored_snapshot = observer.get(AgentHomeSnapshot, snapshot.id)
+        assert stored_snapshot is not None
+        assert stored_snapshot.status is AgentWorkingResourceStatus.RETIRED
+
+
+@pytest.mark.parametrize(
+    "sqlite_session",
+    [(AgentHomeSnapshot, AgentConfigDraft, AgentConfigSnapshot)],
+    indirect=True,
+)
+def test_home_snapshot_collection_final_delete_failure_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
+) -> None:
+    snapshot = AgentHomeSnapshot(
+        id="home-1",
+        tenant_id="tenant-1",
+        agent_id="agent-1",
+        snapshot_ref="snapshot-ref-1",
+        status=AgentWorkingResourceStatus.RETIRED,
+    )
+    sqlite_session.add(snapshot)
+    sqlite_session.commit()
+    error = RuntimeError("database unavailable")
     delete = MagicMock()
     monkeypatch.setattr(AgentHomeSnapshotService, "delete", delete)
 
     def fail_commit(_session: Session) -> None:
-        raise RuntimeError("database unavailable")
+        raise error
 
     event.listen(sqlite_session_factory.class_, "before_commit", fail_commit)
     try:
-        AgentHomeSnapshotService.collect_retired_home_snapshot(
-            tenant_id="tenant-1",
-            home_snapshot_id="home-1",
-        )
+        with pytest.raises(RuntimeError) as exc_info:
+            AgentHomeSnapshotService.collect_retired_home_snapshot(
+                tenant_id="tenant-1",
+                home_snapshot_id="home-1",
+            )
     finally:
         event.remove(sqlite_session_factory.class_, "before_commit", fail_commit)
 
+    assert exc_info.value is error
     delete.assert_called_once_with(snapshot_ref="snapshot-ref-1")
     with sqlite_session_factory() as observer:
         assert observer.get(AgentHomeSnapshot, "home-1") is not None

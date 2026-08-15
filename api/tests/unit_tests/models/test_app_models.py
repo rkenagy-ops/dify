@@ -838,9 +838,9 @@ class TestMessageModel:
             status="normal",
             id=str(uuid4()),
             _inputs={"query": "test"},
-            created_at=now,
-            updated_at=now,
         )
+        message.created_at = now
+        message.updated_at = now
 
         # Act
         result = message.to_dict()

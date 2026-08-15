@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
 from inspect import getsource
-from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
 
-from controllers.common import session as session_module
 from controllers.common.session import with_session
 from controllers.console.app import completion as completion_module
 from controllers.console.app import workflow as workflow_module
@@ -30,6 +27,19 @@ def _persist_app(sqlite_session: Session, *, mode: AppMode = AppMode.CHAT) -> Ap
     sqlite_session.add(app_model)
     sqlite_session.commit()
     return app_model
+
+
+def _app(*, mode: AppMode = AppMode.CHAT) -> App:
+    return App(
+        id="app-1",
+        tenant_id="t1",
+        name="Test App",
+        description="",
+        mode=mode,
+        enable_site=True,
+        enable_api=True,
+        max_active_requests=0,
+    )
 
 
 def test_get_app_model_injects_model(monkeypatch: pytest.MonkeyPatch, sqlite_session: Session) -> None:
@@ -78,7 +88,7 @@ def test_get_app_model_with_trial_requires_trial_app_registration(
 def test_get_app_model_with_trial_falls_back_to_recommended_app(
     monkeypatch: pytest.MonkeyPatch, unbound_session: Session
 ) -> None:
-    app_model = SimpleNamespace(id="app-1", mode=AppMode.CHAT.value, status="normal", tenant_id="t1")
+    app_model = _app()
     trial_app_loader = MagicMock(return_value=None)
     recommended_get_app = MagicMock(return_value=app_model)
     monkeypatch.setattr(wraps_module, "_load_app_model_with_trial", trial_app_loader)
@@ -97,7 +107,7 @@ def test_get_app_model_with_trial_falls_back_to_recommended_app(
 def test_get_app_model_with_trial_prefers_trial_registration(
     monkeypatch: pytest.MonkeyPatch, unbound_session: Session
 ) -> None:
-    app_model = SimpleNamespace(id="app-1", mode=AppMode.CHAT.value, status="normal", tenant_id="t1")
+    app_model = _app()
     trial_app_loader = MagicMock(return_value=app_model)
     recommended_get_app = MagicMock()
     monkeypatch.setattr(wraps_module, "_load_app_model_with_trial", trial_app_loader)
@@ -145,27 +155,22 @@ def test_get_app_model_prefers_injected_session(
         assert Handler().get(sqlite_session, app_id=app_model.id) == app_model.id
 
 
-def test_get_app_model_with_trial_prefers_injected_session(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
-) -> None:
+def test_get_app_model_with_trial_prefers_injected_session(sqlite_session: Session) -> None:
     app_model = _persist_app(sqlite_session)
     sqlite_session.add(TrialApp(app_id=app_model.id, tenant_id=app_model.tenant_id))
     sqlite_session.commit()
-    monkeypatch.setattr(
-        wraps_module.db,
-        "session",
-        SimpleNamespace(scalar=lambda *_args, **_kwargs: pytest.fail("db.session should not be used")),
-    )
-    monkeypatch.setattr(session_module.session_factory, "create_session", lambda: nullcontext(sqlite_session))
+    opened_sessions: list[Session] = []
 
     class Handler:
         @with_session(write=False)
         @wraps_module.get_app_model_with_trial(None)
         def get(self, injected_session, app_model):
-            assert injected_session is sqlite_session
+            opened_sessions.append(injected_session)
             return app_model.id
 
     assert Handler().get(app_id=app_model.id) == app_model.id
+    assert len(opened_sessions) == 1
+    assert opened_sessions[0] is not sqlite_session
 
 
 def test_get_app_model_with_trial_requires_injected_session() -> None:

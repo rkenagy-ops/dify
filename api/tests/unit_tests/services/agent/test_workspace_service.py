@@ -4,8 +4,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, event, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from models.agent import (
     AgentConfigVersionKind,
@@ -317,18 +317,18 @@ def test_retire_final_binding_retires_workspace(sqlite_session: Session) -> None
     assert workspace.retired_at == binding.retired_at
 
 
-def test_retire_workspace_retires_all_active_bindings() -> None:
+def test_retire_workspace_retires_all_active_bindings(sqlite_session: Session) -> None:
     workspace = _workspace()
     bindings = [_binding(), _binding(binding_id="binding-2", agent_id="agent-2")]
-    session = MagicMock()
-    session.scalar.return_value = workspace
-    session.scalars.return_value.all.return_value = bindings
+    sqlite_session.add_all([workspace, *bindings])
+    sqlite_session.commit()
 
     retired_id = AgentWorkspaceService.retire_workspace(
-        session=session,
+        session=sqlite_session,
         tenant_id="tenant-1",
         workspace_id=workspace.id,
     )
+    sqlite_session.flush()
 
     assert retired_id == workspace.id
     assert workspace.status is AgentWorkingResourceStatus.RETIRED
@@ -374,16 +374,15 @@ def test_retire_all_for_app_retires_only_active_workspaces_for_that_app(sqlite_s
 
 @pytest.mark.parametrize("sqlite_session", [(AgentWorkspace, AgentWorkspaceBinding)], indirect=True)
 def test_collect_binding_without_retired_workspace_destroys_binding_only(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
 ) -> None:
     binding = _binding(status=AgentWorkingResourceStatus.RETIRED)
     workspace = _workspace()
     sqlite_session.add_all([workspace, binding])
     sqlite_session.commit()
     client = MagicMock()
-    monkeypatch.setattr(
-        "services.agent.workspace_service.session_factory.create_session", lambda: nullcontext(sqlite_session)
-    )
     monkeypatch.setattr(AgentWorkspaceService, "_client", lambda: nullcontext(client))
 
     AgentWorkspaceService.collect_retired_binding(tenant_id="tenant-1", binding_id=binding.id)
@@ -392,13 +391,16 @@ def test_collect_binding_without_retired_workspace_destroys_binding_only(
     assert request.binding_ref == binding.backend_binding_ref
     assert request.destroy_workspace is False
     assert request.workspace_ref is None
-    assert sqlite_session.get(AgentWorkspaceBinding, binding.id) is None
-    assert sqlite_session.get(AgentWorkspace, workspace.id) is not None
+    with sqlite_session_factory() as observer:
+        assert observer.get(AgentWorkspaceBinding, binding.id) is None
+        assert observer.get(AgentWorkspace, workspace.id) is not None
 
 
 @pytest.mark.parametrize("sqlite_session", [(AgentWorkspace, AgentWorkspaceBinding)], indirect=True)
 def test_collect_workspace_destroys_workspace_then_remaining_bindings(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
 ) -> None:
     workspace = _workspace(status=AgentWorkingResourceStatus.RETIRED)
     anchor = _binding(status=AgentWorkingResourceStatus.RETIRED)
@@ -412,9 +414,6 @@ def test_collect_workspace_destroys_workspace_then_remaining_bindings(
     sqlite_session.add_all([workspace, anchor, remaining])
     sqlite_session.commit()
     client = MagicMock()
-    monkeypatch.setattr(
-        "services.agent.workspace_service.session_factory.create_session", lambda: nullcontext(sqlite_session)
-    )
     monkeypatch.setattr(AgentWorkspaceService, "_client", lambda: nullcontext(client))
 
     AgentWorkspaceService.collect_retired_workspace(tenant_id="tenant-1", workspace_id=workspace.id)
@@ -426,27 +425,33 @@ def test_collect_workspace_destroys_workspace_then_remaining_bindings(
     assert requests[0].destroy_workspace is True
     assert requests[1].binding_ref == remaining.backend_binding_ref
     assert requests[1].destroy_workspace is False
-    assert sqlite_session.get(AgentWorkspace, workspace.id) is None
-    assert sqlite_session.get(AgentWorkspaceBinding, anchor.id) is None
-    assert sqlite_session.get(AgentWorkspaceBinding, remaining.id) is None
+    with sqlite_session_factory() as observer:
+        assert observer.get(AgentWorkspace, workspace.id) is None
+        assert observer.get(AgentWorkspaceBinding, anchor.id) is None
+        assert observer.get(AgentWorkspaceBinding, remaining.id) is None
 
 
-def test_binding_collection_database_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
-    context = MagicMock()
-    session = context.__enter__.return_value
+def test_binding_collection_database_failure_propagates(sqlite_engine: Engine) -> None:
     error = RuntimeError("database unavailable")
-    session.scalar.side_effect = error
-    monkeypatch.setattr("services.agent.workspace_service.session_factory.create_session", lambda: context)
 
-    with pytest.raises(RuntimeError) as exc_info:
-        AgentWorkspaceService.collect_retired_binding(tenant_id="tenant-1", binding_id="binding-1")
+    def fail_query(*_args: object) -> None:
+        raise error
+
+    event.listen(sqlite_engine, "before_cursor_execute", fail_query)
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            AgentWorkspaceService.collect_retired_binding(tenant_id="tenant-1", binding_id="binding-1")
+    finally:
+        event.remove(sqlite_engine, "before_cursor_execute", fail_query)
 
     assert exc_info.value is error
 
 
 @pytest.mark.parametrize("sqlite_session", [(AgentWorkspace, AgentWorkspaceBinding)], indirect=True)
 def test_binding_collection_backend_failure_propagates_and_preserves_retired_binding(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
 ) -> None:
     workspace = _workspace()
     binding = _binding(status=AgentWorkingResourceStatus.RETIRED)
@@ -455,23 +460,23 @@ def test_binding_collection_backend_failure_propagates_and_preserves_retired_bin
     error = RuntimeError("Agent backend unavailable")
     client = MagicMock()
     client.destroy_execution_binding_sync.side_effect = error
-    monkeypatch.setattr(
-        "services.agent.workspace_service.session_factory.create_session", lambda: nullcontext(sqlite_session)
-    )
     monkeypatch.setattr(AgentWorkspaceService, "_client", lambda: nullcontext(client))
 
     with pytest.raises(RuntimeError) as exc_info:
         AgentWorkspaceService.collect_retired_binding(tenant_id="tenant-1", binding_id=binding.id)
 
     assert exc_info.value is error
-    stored_binding = sqlite_session.get(AgentWorkspaceBinding, binding.id)
-    assert stored_binding is not None
-    assert stored_binding.status is AgentWorkingResourceStatus.RETIRED
+    with sqlite_session_factory() as observer:
+        stored_binding = observer.get(AgentWorkspaceBinding, binding.id)
+        assert stored_binding is not None
+        assert stored_binding.status is AgentWorkingResourceStatus.RETIRED
 
 
 @pytest.mark.parametrize("sqlite_session", [(AgentWorkspace, AgentWorkspaceBinding)], indirect=True)
 def test_workspace_collection_backend_failure_propagates_and_preserves_retired_resources(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
 ) -> None:
     workspace = _workspace(status=AgentWorkingResourceStatus.RETIRED)
     anchor = _binding(status=AgentWorkingResourceStatus.RETIRED)
@@ -480,42 +485,47 @@ def test_workspace_collection_backend_failure_propagates_and_preserves_retired_r
     error = RuntimeError("Agent backend unavailable")
     client = MagicMock()
     client.destroy_execution_binding_sync.side_effect = error
-    monkeypatch.setattr(
-        "services.agent.workspace_service.session_factory.create_session", lambda: nullcontext(sqlite_session)
-    )
     monkeypatch.setattr(AgentWorkspaceService, "_client", lambda: nullcontext(client))
 
     with pytest.raises(RuntimeError) as exc_info:
         AgentWorkspaceService.collect_retired_workspace(tenant_id="tenant-1", workspace_id=workspace.id)
 
     assert exc_info.value is error
-    stored_workspace = sqlite_session.get(AgentWorkspace, workspace.id)
-    stored_anchor = sqlite_session.get(AgentWorkspaceBinding, anchor.id)
-    assert stored_workspace is not None
-    assert stored_workspace.status is AgentWorkingResourceStatus.RETIRED
-    assert stored_anchor is not None
-    assert stored_anchor.status is AgentWorkingResourceStatus.RETIRED
+    with sqlite_session_factory() as observer:
+        stored_workspace = observer.get(AgentWorkspace, workspace.id)
+        stored_anchor = observer.get(AgentWorkspaceBinding, anchor.id)
+        assert stored_workspace is not None
+        assert stored_workspace.status is AgentWorkingResourceStatus.RETIRED
+        assert stored_anchor is not None
+        assert stored_anchor.status is AgentWorkingResourceStatus.RETIRED
 
 
 @pytest.mark.parametrize("sqlite_session", [(AgentWorkspace, AgentWorkspaceBinding)], indirect=True)
 def test_workspace_collection_final_delete_failure_propagates(
-    monkeypatch: pytest.MonkeyPatch, sqlite_session: Session
+    monkeypatch: pytest.MonkeyPatch,
+    sqlite_session: Session,
+    sqlite_session_factory: sessionmaker[Session],
 ) -> None:
     workspace = _workspace(status=AgentWorkingResourceStatus.RETIRED)
     anchor = _binding(status=AgentWorkingResourceStatus.RETIRED)
     sqlite_session.add_all([workspace, anchor])
     sqlite_session.commit()
     error = RuntimeError("database unavailable")
-    commit = MagicMock(side_effect=error)
     client = MagicMock()
-    monkeypatch.setattr(
-        "services.agent.workspace_service.session_factory.create_session", lambda: nullcontext(sqlite_session)
-    )
-    monkeypatch.setattr(sqlite_session, "commit", commit)
     monkeypatch.setattr(AgentWorkspaceService, "_client", lambda: nullcontext(client))
 
-    with pytest.raises(RuntimeError) as exc_info:
-        AgentWorkspaceService.collect_retired_workspace(tenant_id="tenant-1", workspace_id="workspace-1")
+    def fail_commit(_session: Session) -> None:
+        raise error
+
+    event.listen(sqlite_session_factory.class_, "before_commit", fail_commit)
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            AgentWorkspaceService.collect_retired_workspace(tenant_id="tenant-1", workspace_id="workspace-1")
+    finally:
+        event.remove(sqlite_session_factory.class_, "before_commit", fail_commit)
 
     assert exc_info.value is error
     client.destroy_execution_binding_sync.assert_called_once()
+    with sqlite_session_factory() as observer:
+        assert observer.get(AgentWorkspace, workspace.id) is not None
+        assert observer.get(AgentWorkspaceBinding, anchor.id) is not None

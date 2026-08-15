@@ -14,6 +14,10 @@ import { highlightCode } from './shiki-highlight'
 
 const Flowchart = dynamic(() => import('@/app/components/base/mermaid'), { ssr: false })
 
+const shikiLanguageAliasMap: Record<string, BundledLanguage> = {
+  dotenv: 'bash',
+}
+
 const capitalizationLanguageNameMap: Record<string, string> = {
   sql: 'SQL',
   javascript: 'JavaScript',
@@ -77,7 +81,7 @@ const ShikiCodeBlock = memo(
 
       void highlightCode({
         code,
-        language: language as BundledLanguage,
+        language: shikiLanguageAliasMap[language] ?? (language as BundledLanguage),
         theme,
       })
         .then((result) => {
@@ -544,7 +548,10 @@ const CodeBlock: any = memo(({ inline, className, children = '', ...props }: any
         <div className="system-xs-semibold-uppercase text-text-secondary">{languageShowName}</div>
         <div className="flex items-center gap-1">
           {language === 'svg' && <SVGBtn isSVG={isSVG} setIsSVG={setIsSVG} />}
-          <CopyIcon content={String(children).replace(/\n$/, '')} />
+          <CopyIcon
+            className="action-btn mx-0 size-6 rounded-lg p-0.5 outline-hidden focus-visible:ring-2 focus-visible:ring-state-accent-solid"
+            content={String(children).replace(/\n$/, '')}
+          />
         </div>
       </div>
       {renderCodeContent}
